@@ -553,7 +553,8 @@ Config changes are automatically reloaded while the service is running:
 
 ## Alert Strategy
 
-- **Immediate alert**: Notification sent immediately on failure
+- **Retry on failure**: A failed check is retried once after 2 seconds; a successful retry counts as up, avoiding transient false alerts
+- **Consecutive failures required**: If the retry also fails, an alert is sent only after 2 consecutive failed check cycles (the first failure is recorded only), preventing alert bursts caused by host stalls
 - **Interval repeat**: Alerts repeated at `alert_interval` intervals
 - **Recovery notification**: Auto-sent when monitor recovers
 

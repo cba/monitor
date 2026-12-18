@@ -39,9 +39,14 @@ type monitorRunner struct {
 }
 
 type alertInfo struct {
-	lastAlertAt time.Time
-	alertCount  int
+	lastAlertAt         time.Time
+	alertCount          int
+	consecutiveFailures int
 }
+
+// 检查失败后先等待该时长重试一次，重试仍失败才计为一次失败，
+// 连续两次失败（跨检查周期）才报警，避免主机卡顿/瞬时抖动造成误报。
+var alertRetryDelay = 2 * time.Second
 
 // New creates a Scheduler.
 func New(r *reporter.Reporter) *Scheduler {
@@ -359,6 +364,17 @@ func (s *Scheduler) checkAndAlert(ctx context.Context, m *config.MonitorConfig) 
 		return
 	}
 
+	if isFailureStatus(result.Status) {
+		if !waitRetry(ctx) {
+			return
+		}
+		result, err = mon.Check(ctx, m)
+		if err != nil {
+			log.Printf("[%s] %s: check error: %v", m.Type, m.Name, err)
+			return
+		}
+	}
+
 	log.Printf("[%s] %s: %s - %s (%v)", m.Type, m.Name, result.Status, result.Message, result.Latency)
 
 	// Record to reporter if enabled
@@ -374,14 +390,56 @@ func (s *Scheduler) checkAndAlert(ctx context.Context, m *config.MonitorConfig) 
 		}
 	}
 
-	if result.Status == "down" || result.Status == "warning" {
-		if s.shouldAlert(m.Name, m.AlertInterval) {
+	if isFailureStatus(result.Status) {
+		if s.recordFailure(m.Name) >= 2 && s.shouldAlert(m.Name, m.AlertInterval) {
 			s.sendAlert(ctx, m, result)
 		}
 	} else {
 		if s.wasDown(m.Name) {
 			s.sendRecovery(ctx, m, result)
+		} else {
+			s.clearPendingFailure(m.Name)
 		}
+	}
+}
+
+func isFailureStatus(status string) bool {
+	return status == "down" || status == "warning"
+}
+
+func waitRetry(ctx context.Context) bool {
+	if alertRetryDelay <= 0 {
+		return ctx.Err() == nil
+	}
+	timer := time.NewTimer(alertRetryDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func (s *Scheduler) recordFailure(key string) int {
+	s.alertMu.Lock()
+	defer s.alertMu.Unlock()
+
+	state, ok := s.alertState[key]
+	if !ok {
+		state = &alertInfo{}
+		s.alertState[key] = state
+	}
+	state.consecutiveFailures++
+	return state.consecutiveFailures
+}
+
+func (s *Scheduler) clearPendingFailure(key string) {
+	s.alertMu.Lock()
+	defer s.alertMu.Unlock()
+
+	if state, ok := s.alertState[key]; ok && state.alertCount == 0 {
+		delete(s.alertState, key)
 	}
 }
 
