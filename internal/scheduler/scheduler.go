@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"reflect"
 	"sync"
 	"time"
 
@@ -123,28 +124,8 @@ func (s *Scheduler) Reload(cfg *config.Config) {
 	// Start new monitors or update existing ones
 	for name, m := range newSet {
 		if r, ok := s.monitors[name]; ok {
-			// Monitor exists - check if config changed
-			boolChanged := func(a, b *bool) bool {
-				if a == nil && b == nil {
-					return false
-				}
-				if a == nil || b == nil {
-					return true
-				}
-				return *a != *b
-			}
-			if r.config.Type == m.Type &&
-				r.config.URL == m.URL &&
-				r.config.Host == m.Host &&
-				r.config.Port == m.Port &&
-				r.config.Keyword == m.Keyword &&
-				r.config.DSN == m.DSN &&
-				r.config.Path == m.Path &&
-				r.config.ProcessName == m.ProcessName &&
-				r.config.ContainerName == m.ContainerName &&
-				r.config.Interval == m.Interval &&
-				r.config.AlertInterval == m.AlertInterval &&
-				!boolChanged(r.config.Enabled, m.Enabled) {
+			// 整体比较，避免新增字段（如 warn/crit、ssh）漏掉导致热重载不生效
+			if reflect.DeepEqual(r.config, m) {
 				continue // No change, skip
 			}
 			// Config changed, restart
